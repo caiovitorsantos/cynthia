@@ -47,7 +47,7 @@ test("RNF-05b/TT-11/TT-12: queda sem logout reconecta na hora (≤ 60 s), sem ap
   const tick = () => new Promise((resolve) => setImmediate(resolve));
 
   try {
-    await whatsapp.init({ makeSocket: makeSocket as never, authState: authState as never });
+    await whatsapp.init({ makeSocket: makeSocket as never, authState: authState as never, waVersion: async () => [2, 3000, 0] });
     sockets[0]!.ev.emit("connection.update", { connection: "open" });
     assert.equal(whatsapp.getStatus(), "connected");
 
@@ -71,4 +71,30 @@ test("RNF-05b/TT-11/TT-12: queda sem logout reconecta na hora (≤ 60 s), sem ap
     globalThis.fetch = originalFetch;
     delete process.env.RAILS_WEBHOOK_URL;
   }
+});
+
+test("conecta anunciando a versão atual do WhatsApp Web e busca de novo depois de um 405 (versão recusada)", async () => {
+  const { EventEmitter } = await import("node:events");
+  const whatsapp = await import("./whatsapp");
+  const sockets: { ev: InstanceType<typeof EventEmitter>; opts: { version?: number[] } }[] = [];
+  const makeSocket = (opts: { version?: number[] }) => {
+    const fake = { ev: new EventEmitter(), opts, logout: async () => {}, user: undefined };
+    sockets.push(fake);
+    return fake;
+  };
+  let fetches = 0;
+  const waVersion = async () => [2, 3000, ++fetches];
+  const authState = async () => ({ state: {}, saveCreds: async () => {} });
+  const tick = () => new Promise((resolve) => setImmediate(resolve));
+
+  await whatsapp.init({ makeSocket: makeSocket as never, authState: authState as never, waVersion: waVersion as never });
+  assert.deepEqual(sockets[0]!.opts.version, [2, 3000, 1]);
+
+  sockets[0]!.ev.emit("connection.update", { connection: "close", lastDisconnect: { error: { output: { statusCode: 428 } } } });
+  await tick();
+  assert.deepEqual(sockets[1]!.opts.version, [2, 3000, 1], "queda comum reaproveita a versão");
+
+  sockets[1]!.ev.emit("connection.update", { connection: "close", lastDisconnect: { error: { output: { statusCode: 405 } } } });
+  await tick();
+  assert.deepEqual(sockets[2]!.opts.version, [2, 3000, 2], "405 busca a versão de novo");
 });

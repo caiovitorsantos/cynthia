@@ -1,6 +1,8 @@
 import { readdir, rm } from "node:fs/promises";
 import makeWASocket, {
   DisconnectReason,
+  fetchLatestBaileysVersion,
+  type WAVersion,
   type WAMessage,
   useMultiFileAuthState,
   type WASocket,
@@ -49,9 +51,19 @@ type SessionEvent =
 type Deps = {
   makeSocket: typeof makeWASocket;
   authState: () => ReturnType<typeof useMultiFileAuthState>;
+  waVersion: () => Promise<WAVersion>;
 };
 
-let deps: Deps = { makeSocket: makeWASocket, authState: () => useMultiFileAuthState("./auth") };
+// WhatsApp rejects the WA Web version bundled in Baileys once it ages (405 before the QR):
+// announce the current one, fetched once and again after a 405.
+const latestWaVersion = async () => (await fetchLatestBaileysVersion()).version;
+
+let deps: Deps = {
+  makeSocket: makeWASocket,
+  authState: () => useMultiFileAuthState("./auth"),
+  waVersion: latestWaVersion,
+};
+let waVersion: WAVersion | undefined;
 let droppedAt: number | undefined;
 
 const NUMBERED_LINE = /^\s*\d+\s*[.)-]/;
@@ -126,8 +138,11 @@ async function forwardToRails(event: InboundEvent | SessionEvent): Promise<void>
 async function connect(): Promise<void> {
   const { state, saveCreds } = await deps.authState();
 
+  waVersion ??= await deps.waVersion();
+
   sock = deps.makeSocket({
     auth: state,
+    version: waVersion,
     logger: logger.child({ module: "baileys" }),
   });
 
@@ -172,6 +187,7 @@ async function connect(): Promise<void> {
       const statusCode = (lastDisconnect?.error as Boom | undefined)?.output
         ?.statusCode;
       const loggedOut = statusCode === DisconnectReason.loggedOut;
+      if (statusCode === 405) waVersion = undefined;
 
       status = "disconnected";
       droppedAt = Date.now();
@@ -191,6 +207,7 @@ async function connect(): Promise<void> {
 
 export function init(overrides: Partial<Deps> = {}): Promise<void> {
   deps = { ...deps, ...overrides };
+  waVersion = undefined;
   return connect();
 }
 
