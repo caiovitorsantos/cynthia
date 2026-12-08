@@ -1,22 +1,29 @@
-# Build once, deploy the same images: the owner clicks Run workflow on main (that click is the human approval) ->
-# CI green for that commit -> trivy -> images in GHCR (tag = commit, for people) -> rollout on the VPS by digest
-# (deploy/deploy.sh, with automatic rollback) -> smoke test. The deploy never uses a tag (G10): the digest comes from the push of the scanned image.
+# Build once, deploy the same images (hobby profile, ADR-010 revision 2026-12-08): CI green on a push to main ->
+# images in GHCR (tag = commit, for people) -> rollout on the VPS by digest (deploy/deploy.sh: backup first, automatic
+# rollback) -> smoke test. No approval click and no trivy: risk accepted by the owner in ADR-010.
+# The deploy never uses a tag (G10): the digest comes from the push.
 # Rollback or redeploy of an older version: Actions > Deploy > Run workflow, with the two digests (they are in the
 # summary of the build that published them and in ~/cynthia/.deploy/ on the server).
 #
 # Accepted deviation (ADR-010): no staging and no OIDC. There is no cloud account; GHCR uses GITHUB_TOKEN and the
 # VPS is reached by an SSH key kept as a GitHub secret.
-# Manual deploy only (ADR-010, revision 2026-11-15): a private repository on GitHub Free has no required reviewers in
-# environments, so nothing deploys by itself; only someone with write access (the owner) can run this workflow.
+# Only the owner has write access: anyone who gets it can deploy by merging. If that changes, go back to the lean
+# profile (ADR-010).
 #
 # One-time setup (see deploy/RUNBOOK.md): secrets DEPLOY_HOST, DEPLOY_USER, DEPLOY_SSH_KEY, DEPLOY_KNOWN_HOSTS and the
 # variable DOMAIN (in the `production` environment when the plan allows it, otherwise in the repository).
 name: Deploy
 
-# Security: a run only deploys when started from `main` (T22): the deploy files, deploy.sh and this workflow then
-# come from the reviewed branch, never from a feature branch. No `workflow_run` trigger: a merge never deploys alone.
+# Security: a run only deploys code from `main` (T22): the deploy files, deploy.sh and this workflow then come from the
+# reviewed branch, never from a feature branch. `workflow_run` runs with this repository's permissions and
+# `branches: [main]` also matches a fork's branch called `main`: the build condition only accepts a push to `main` of
+# this very repository whose CI passed.
 
 on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
   workflow_dispatch:
     inputs:
       rails_digest:
@@ -30,13 +37,14 @@ on:
 
 permissions: {}
 
-concurrency:
-  group: deploy-production
-  cancel-in-progress: false
-
 jobs:
   build:
     if: >-
+      (github.event_name == 'workflow_run' &&
+       github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_branch == 'main' &&
+       github.event.workflow_run.head_repository.full_name == github.repository) ||
       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.rails_digest == '')
     runs-on: ubuntu-latest
     permissions:
@@ -50,7 +58,7 @@ jobs:
       - name: Resolve the commit and the tag
         id: meta
         env:
-          SHA: ${{ github.sha }}
+          SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
           OWNER: ${{ github.repository_owner }}
         run: |
           {
@@ -93,25 +101,8 @@ jobs:
           tags: ghcr.io/${{ steps.meta.outputs.owner }}/cynthia-wa:${{ steps.meta.outputs.tag }}
           cache-from: type=gha,scope=wa
           cache-to: type=gha,scope=wa,mode=max
-      # S-03 (WHA-18): HIGH/CRITICAL com correção disponível barra o deploy antes de a imagem ir ao registro.
-      - name: Trivy (Rails)
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
-        with:
-          image-ref: ghcr.io/${{ steps.meta.outputs.owner }}/cynthia-rails:${{ steps.meta.outputs.tag }}
-          scanners: vuln # o scanner de segredos acusa falso positivo nos docs da gem anthropic
-          severity: HIGH,CRITICAL
-          ignore-unfixed: true
-          exit-code: '1'
-      - name: Trivy (WhatsApp service)
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
-        with:
-          image-ref: ghcr.io/${{ steps.meta.outputs.owner }}/cynthia-wa:${{ steps.meta.outputs.tag }}
-          scanners: vuln
-          severity: HIGH,CRITICAL
-          ignore-unfixed: true
-          exit-code: '1'
-      # The digest of the push is the content the trivy just scanned; the deploy gets that, not the tag.
-      - name: Push the scanned images
+      # The digest of the push is what gets deployed, never the tag.
+      - name: Push the images
         id: push
         env:
           IMAGE_PREFIX: ghcr.io/${{ steps.meta.outputs.owner }}
@@ -138,6 +129,11 @@ jobs:
     # Only a record in GitHub > Deployments: there are no required reviewers (private repo on GitHub Free). The
     # human approval is the manual Run workflow (ADR-010, revision 2026-11-15).
     environment: production
+    # Job level, not workflow level: a run whose CI failed skips every job and must not take the single pending
+    # slot (it would cancel a good deploy waiting there). A newer pending deploy still replaces an older one.
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
     permissions:
       contents: read
       packages: read
@@ -165,7 +161,7 @@ jobs:
           { echo "RAILS_IMAGE=$rails"; echo "WA_IMAGE=$wa"; } >> "$GITHUB_ENV"
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
           persist-credentials: false
       - name: SSH access
         env:
