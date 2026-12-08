@@ -63,15 +63,25 @@ test("TM-18: imagens de produção sem root e sem modo dev", () => {
   expect(read("rails-app/Dockerfile")).toMatch(/^USER 1000:1000$/m);
 });
 
-test("TM-19/TM-24: deploy.yml só por Run workflow a partir da main, com CI verde no commit", () => {
+test("TM-19/TM-24: deploy.yml só da main deste repositório, com CI verde no commit", () => {
   const yml = read(".github/workflows/deploy.yml");
   expect(yml).toMatch(/^permissions: \{\}$/m);
-  // ADR-010 (revisão 2026-11-15): sem gatilho automático; o clique do dono é a aprovação.
-  expect(yml).not.toMatch(/^\s*workflow_run:/m);
+  // ADR-010 (revisão 2026-12-08, perfil hobby): CI verde num push na main implanta sozinho, mas só um push deste
+  // repositório (workflow_run também casa com a branch main de um fork).
+  expect(yml).toMatch(/^  workflow_run:\n    workflows: \[CI\]\n    types: \[completed\]\n    branches: \[main\]$/m);
   const build = yml.slice(yml.indexOf("  build:"), yml.indexOf("  deploy:"));
+  for (const cond of [
+    "github.event.workflow_run.conclusion == 'success'",
+    "github.event.workflow_run.event == 'push'",
+    "github.event.workflow_run.head_branch == 'main'",
+    "github.event.workflow_run.head_repository.full_name == github.repository",
+  ]) expect(build).toContain(cond);
+  // Concurrency só no job de deploy: um run de CI vermelho (jobs pulados) não pode ocupar a fila e cancelar um deploy.
+  expect(yml).not.toMatch(/^concurrency:/m);
   expect(build).toContain("gh run list -R \"$GITHUB_REPOSITORY\" -w CI -c \"$SHA\" -e push");
   const deploy = yml.slice(yml.indexOf("  deploy:"));
   expect(deploy).toMatch(/needs: build/);
+  expect(deploy).toMatch(/\n    concurrency:\n      group: deploy-production\n      cancel-in-progress: false\n/);
   expect(deploy).toMatch(/needs\.build\.result == 'success'/);
   expect(deploy).toMatch(/needs\.build\.result == 'skipped' && github\.event_name == 'workflow_dispatch'/);
   // TM-24: cada condição com workflow_dispatch exige a main
