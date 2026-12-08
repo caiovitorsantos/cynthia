@@ -82,6 +82,12 @@ test("TM-19/TM-24: deploy.yml só da main deste repositório, com CI verde no co
   const deploy = yml.slice(yml.indexOf("  deploy:"));
   expect(deploy).toMatch(/needs: build/);
   expect(deploy).toMatch(/\n    concurrency:\n      group: deploy-production\n      cancel-in-progress: false\n/);
+  // Deploy automático só da ponta da main: CI em paralelo, build mais lento ou re-run de um CI antigo não podem
+  // implantar um commit velho por cima do novo (as migrations do novo já rodaram). O rollback manual fica isento.
+  const tip = deploy.slice(deploy.indexOf("- name: Still the tip of main"));
+  expect(tip).toMatch(/^- name: Still the tip of main\n\s+if: github\.event_name == 'workflow_run'\n/);
+  expect(tip).toContain('gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha');
+  expect(deploy.indexOf("- name: Still the tip of main")).toBeLessThan(deploy.indexOf("- name: Roll out"));
   expect(deploy).toMatch(/needs\.build\.result == 'success'/);
   expect(deploy).toMatch(/needs\.build\.result == 'skipped' && github\.event_name == 'workflow_dispatch'/);
   // TM-24: cada condição com workflow_dispatch exige a main

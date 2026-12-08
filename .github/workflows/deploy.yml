@@ -163,6 +163,16 @@ jobs:
         with:
           ref: ${{ github.event.workflow_run.head_sha || github.sha }}
           persist-credentials: false
+      # Automatic deploys only ship the tip of main: parallel CI runs, a slower build or a re-run of an old CI run would
+      # otherwise put an older commit over a newer one (whose migrations already ran). Manual rollback is exempt.
+      - name: Still the tip of main
+        if: github.event_name == 'workflow_run'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          tip="$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)"
+          [[ "$tip" == "$SHA" ]] || { echo "::error::$SHA is no longer the tip of main ($tip): not deployed, the newer commit deploys itself"; exit 1; }
       - name: SSH access
         env:
           DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}

@@ -47,7 +47,7 @@ cp .env.production.example .env   # depois do primeiro deploy (os arquivos chega
 
 ## 4. Deploy normal
 
-Merge na `main` → o **CI** fica verde → o **Deploy** começa sozinho: constrói as imagens, faz o rollout → testa `https://DOMINIO/up`. CI vermelho não implanta. Dois merges seguidos: o segundo deploy espera o primeiro terminar (e um terceiro substitui o segundo na fila: implanta sempre a `main` mais nova). Para reimplantar a `main` sem merge: **Actions → Deploy → Run workflow** (branch `main`, digests vazios).
+Merge na `main` → o **CI** fica verde → o **Deploy** começa sozinho: constrói as imagens, faz o rollout → testa `https://DOMINIO/up`. CI vermelho não implanta. Dois merges seguidos: um deploy por vez, e só a ponta da `main` é implantada; o deploy de um commit que já ficou para trás falha com "no longer the tip of main" (vermelho, nada muda) e o mais novo segue. Isso vale também para re-run de um CI antigo. Para reimplantar a `main` sem merge: **Actions → Deploy → Run workflow** (branch `main`, digests vazios).
 Antes de trocar as imagens, o `deploy.sh` roda o `backup.sh` (as migrations rodam no boot, pelo `db:prepare`, e algumas só mexem em dados: a `20261031140000` apaga o histórico do chat). Se o backup falhar, nada muda e o deploy para; por isso `/var/backups/cynthia` (seção 7) precisa existir antes do primeiro deploy com versão anterior. Pular o backup só com `SKIP_BACKUP=1`, conscientemente.
 Se a versão nova não ficar saudável em 3 minutos (`/up` do Rails e `/health` do wa), o `deploy.sh` volta sozinho para a anterior e o workflow falha.
 
