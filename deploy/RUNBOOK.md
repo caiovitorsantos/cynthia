@@ -4,7 +4,7 @@ Uma VPS com Docker Compose. Caddy na frente (TLS automático), Rails, Sidekiq, s
 Postgres e Redis na rede interna. Decisão e alternativas: `docs/adr/010-deploy-vps-compose-operado.md`.
 
 ```
-Run workflow na main (só o dono: é a aprovação) ─ CI verde no commit ─▶ build + trivy ─▶ GHCR (digest)
+push na main ─ CI verde ─▶ build ─▶ GHCR (digest)
         ─▶ SSH na VPS: deploy.sh <rails@sha256> <wa@sha256> ─▶ saúde ok? sim: fica · não: volta para a anterior ─▶ smoke https://DOMINIO/up
 ```
 
@@ -40,14 +40,14 @@ cp .env.production.example .env   # depois do primeiro deploy (os arquivos chega
 
 1. Gere a chave do deploy: `ssh-keygen -t ed25519 -f deploy_key -C cynthia-deploy`. A pública vai para `~deploy/.ssh/authorized_keys` na VPS, com `restrict ` na frente da linha (sem terminal nem encaminhamento; `scp` e os comandos do deploy continuam funcionando).
 2. `ssh-keyscan -t ed25519 IP_DA_VPS` gera o `known_hosts`: confira a impressão digital com a do painel do provedor.
-3. A aprovação é o próprio **Run workflow**: o deploy não tem gatilho automático e só quem tem escrita no repositório (o dono) pode dispará-lo (ADR-010, revisão 2026-11-15). Num repositório privado do GitHub Free não há revisor obrigatório em environment; o environment `production` fica só como registro (GitHub → Deployments).
-4. Crie os **secrets de repositório** (Settings → Secrets and variables → Actions) `DEPLOY_HOST`, `DEPLOY_USER` (`deploy`), `DEPLOY_SSH_KEY` (a privada) e `DEPLOY_KNOWN_HOSTS`, e a **variable** `DOMAIN`. De repositório porque segredo de environment em repositório privado exige GitHub Pro ou superior. Não dê escrita no repositório a mais ninguém sem rever isso: quem tem escrita pode implantar.
+3. Não há aprovação (perfil `hobby`, ADR-010, revisão 2026-12-08): CI verde num push na `main` implanta sozinho, e só o dono tem escrita no repositório. Sem trivy no pipeline (risco aceito no ADR). O environment `production` fica só como registro (GitHub → Deployments).
+4. Crie os **secrets de repositório** (Settings → Secrets and variables → Actions) `DEPLOY_HOST`, `DEPLOY_USER` (`deploy`), `DEPLOY_SSH_KEY` (a privada) e `DEPLOY_KNOWN_HOSTS`, e a **variable** `DOMAIN`. De repositório porque segredo de environment em repositório privado exige GitHub Pro ou superior. Não dê escrita no repositório a mais ninguém: quem tem escrita implanta com um merge. Se isso mudar, volte ao perfil `lean` (ADR-010).
 5. Em **Settings → Actions → General**: workflows com permissão de leitura por padrão.
 6. Apague a chave privada local depois de cadastrar.
 
 ## 4. Deploy normal
 
-Merge na `main` → espere o **CI** ficar verde → **Actions → Deploy → Run workflow** (branch `main`, digests vazios): confere que o CI daquele commit passou, constrói e varre as imagens, faz o rollout → testa `https://DOMINIO/up`. Merge sozinho não implanta nada.
+Merge na `main` → o **CI** fica verde → o **Deploy** começa sozinho: constrói as imagens, faz o rollout → testa `https://DOMINIO/up`. CI vermelho não implanta. Dois merges seguidos: o segundo deploy espera o primeiro terminar (e um terceiro substitui o segundo na fila: implanta sempre a `main` mais nova). Para reimplantar a `main` sem merge: **Actions → Deploy → Run workflow** (branch `main`, digests vazios).
 Antes de trocar as imagens, o `deploy.sh` roda o `backup.sh` (as migrations rodam no boot, pelo `db:prepare`, e algumas só mexem em dados: a `20261031140000` apaga o histórico do chat). Se o backup falhar, nada muda e o deploy para; por isso `/var/backups/cynthia` (seção 7) precisa existir antes do primeiro deploy com versão anterior. Pular o backup só com `SKIP_BACKUP=1`, conscientemente.
 Se a versão nova não ficar saudável em 3 minutos (`/up` do Rails e `/health` do wa), o `deploy.sh` volta sozinho para a anterior e o workflow falha.
 
@@ -57,6 +57,7 @@ Se a versão nova não ficar saudável em 3 minutos (`/up` do Rails e `/health` 
 - Pela VPS: `cd ~/cynthia && ./deploy.sh $(cat .deploy/previous)` (sem aspas: o arquivo tem as duas referências). Não precisa de login no GHCR: o `deploy.sh` guarda a release atual e a anterior no disco (tags locais `cynthia-keep:*`) e só puxa o que não está lá. Uma release mais antiga que a anterior precisa de `docker login ghcr.io` com um token `read:packages`, ou do caminho pelo GitHub.
 - Rails, Sidekiq e wa são **uma release** (par de digests) e voltam juntos (S-07: o Rails novo espera o `from_me` do wa novo). Nunca troque a imagem de um só serviço à mão.
 - Ensaio local em 2026-11-15 (registro local, por digest): wa quebrado de propósito → rollback automático, os três serviços de volta na release anterior; rollback manual por `.deploy/previous` → saudável.
+- Ensaio local em 2026-12-08 (perfil `hobby`, branch `chore/deploy-hobby`): v1 → v2 → Rails quebrado → rollback automático para a v2 (15 s) → rollback manual por `.deploy/previous` para a v1 (11 s), backup antes de cada troca.
 - **As migrations não voltam.** Dado apagado ou alterado por migration volta só pelo backup tirado no início do deploy (seção 7). Escreva-as para a versão anterior continuar funcionando (adicionar coluna agora, remover só num deploy seguinte).
 
 ## 6. WhatsApp
