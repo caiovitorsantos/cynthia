@@ -156,7 +156,8 @@ jobs:
   # RNF-02 (TN-02) medido onde ele vale: a imagem de produção do Rails atrás do Caddy do deploy/docker-compose.prod.yml,
   # não o Rails de development do job e2e (lá o Propshaft e o reload do dev inflam o LCP). Mesma receita do qa
   # (docs/environments.md); segredos descartáveis gerados no job, nada sai do runner.
-  rnf02:
+  performance:
+    name: performance (Lighthouse, RNF-02)
     runs-on: ubuntu-latest
     permissions:
       contents: read
